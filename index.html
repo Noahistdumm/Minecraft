@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Mini-Craft für iPad (einfach)</title>
+<style>
+  html,body{height:100%;margin:0;overflow:hidden;background:#87ceeb}
+  #canvas{display:block;width:100%;height:100vh}
+  .ui {
+    position: absolute; left: 10px; bottom: 10px;
+    display:flex; gap:8px; align-items:center;
+  }
+  .btn {
+    background: rgba(0,0,0,0.4); color: white; padding:10px 12px; border-radius:10px;
+    font-weight:700; user-select:none; -webkit-user-select:none;
+  }
+  .touchpad {
+    position:absolute; right:10px; bottom:10px; width:140px; height:140px;
+    border-radius:50%; background: rgba(0,0,0,0.12);
+    touch-action:none;
+  }
+  .hint {
+    position:absolute; left:10px; top:10px; color:#0b243b; background:rgba(255,255,255,0.7);
+    padding:8px 10px; border-radius:8px; font-size:14px;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div class="hint">Tippe Block = abbauen. Zwei Finger = platzieren. Ziehen = Kamera</div>
+<div class="ui">
+  <div id="btnForward" class="btn">↑</div>
+  <div id="btnLeft" class="btn">←</div>
+  <div id="btnBack" class="btn">↓</div>
+  <div id="btnRight" class="btn">→</div>
+  <div id="btnJump" class="btn">Jump</div>
+</div>
+
+<div id="touchpad" class="touchpad"></div>
+
+<!-- Three.js (rundum-kompatibel UMD) -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+
+<script>
+/* Mini-Minecraft für iPad — single file.
+   Steuerung:
+   - Ziehen mit Finger: Kamera drehen
+   - Tippen auf Block: abbauen (ein Finger)
+   - Zwei Finger Tippen: platzieren (setzt SelectedBlock)
+   - Pfeil-Buttons: Bewegen
+   - Jump: Springen
+*/
+
+const canvas = document.getElementById('canvas');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x87ceeb, 0.0012);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 1000);
+camera.position.set(0, 6, 10);
+
+const light = new THREE.DirectionalLight(0xffffff, 0.9);
+light.position.set(5,10,7);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0xffffff,0.5));
+
+// simple block materials (colors)
+const materials = {
+  grass: new THREE.MeshLambertMaterial({color:0x7dbb3b}),
+  dirt: new THREE.MeshLambertMaterial({color:0x8b5a2b}),
+  stone: new THREE.MeshLambertMaterial({color:0x8f8f8f}),
+  wood: new THREE.MeshLambertMaterial({color:0x8b4513})
+};
+let selectedMaterial = 'grass';
+
+const blockSize = 1;
+const geometries = new THREE.BoxGeometry(blockSize, blockSize, blockSize);
+
+// container for block meshes, keyed by "x,y,z"
+const blocks = new Map();
+
+function keyFrom(x,y,z){ return `${x},${y},${z}`; }
+
+function addBlock(x,y,z, type='grass') {
+  const key = keyFrom(x,y,z);
+  if(blocks.has(key)) return;
+  const mesh = new THREE.Mesh(geometries, materials[type] || materials.grass);
+  mesh.position.set(x*blockSize, y*blockSize, z*blockSize);
+  mesh.userData.pos = {x,y,z};
+  scene.add(mesh);
+  blocks.set(key, mesh);
+}
+
+function removeBlock(x,y,z){
+  const key = keyFrom(x,y,z);
+  const m = blocks.get(key);
+  if(!m) return;
+  scene.remove(m);
+  blocks.delete(key);
+}
+
+// generate flat terrain
+const SIZE = 12;
+for(let x=-SIZE; x<=SIZE; x++){
+  for(let z=-SIZE; z<=SIZE; z++){
+    addBlock(x,0,z,'grass');
+    addBlock(x,-1,z,'dirt');
+  }
+}
+// add some random stones
+for(let i=0;i<40;i++){
+  const rx = Math.floor((Math.random()*SIZE*2)-SIZE);
+  const rz = Math.floor((Math.random()*SIZE*2)-SIZE);
+  addBlock(rx,1,rz, Math.random()>0.7 ? 'stone' : 'wood');
+}
+
+// raycaster for touch interactions
+const ray = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+function worldPosFromIntersect(intersect, place=false){
+  // intersect.face exists; compute integer block coords
+  const p = intersect.point.clone();
+  const normal = intersect.face.normal;
+  if(place){
+    p.addScaledVector(normal, 0.5 * blockSize);
+  } else {
+    p.addScaledVector(normal, -0.5 * blockSize);
+  }
+  const x = Math.round(p.x / blockSize);
+  const y = Math.round(p.y / blockSize);
+  const z = Math.round(p.z / blockSize);
+  return {x,y,z};
+}
+
+function handleTap(touchX, touchY, fingers){
+  pointer.x = (touchX / innerWidth) * 2 - 1;
+  pointer.y = -(touchY / innerHeight) * 2 + 1;
+  ray.setFromCamera(pointer, camera);
+  const intersects = ray.intersectObjects(Array.from(blocks.values()));
+  if(intersects.length === 0) return;
+  const it = intersects[0];
+  if(fingers === 2){
+    const pos = worldPosFromIntersect(it, true);
+    addBlock(pos.x, pos.y, pos.z, selectedMaterial);
+  } else {
+    const pos = worldPosFromIntersect(it, false);
+    removeBlock(pos.x, pos.y, pos.z);
+  }
+}
+
+// simple mobile camera rotation
+let rotating = false;
+let lastTouch = null;
+const rot = {phi:0,theta:0}; // theta = yaw, phi = pitch
+function onTouchStart(e){
+  if(e.touches.length === 1){
+    rotating = true;
+    lastTouch = {x:e.touches[0].clientX, y:e.touches[0].clientY};
+  }
+}
+function onTouchMove(e){
+  if(rotating && e.touches.length === 1){
+    const t = e.touches[0];
+    const dx = t.clientX - lastTouch.x;
+    const dy = t.clientY - lastTouch.y;
+    lastTouch = {x:t.clientX, y:t.clientY};
+    rot.theta -= dx * 0.005;
+    rot.phi -= dy * 0.005;
+    rot.phi = Math.max(-1.2, Math.min(1.2, rot.phi));
+  }
+}
+function onTouchEnd(e){
+  rotating = false;
+  lastTouch = null;
+  // if tap: handle tap interactions
+  // simple tap detection: if there was no significant move and short touch -> treat as tap
+}
+
+// handle pointer up for single or multitouch taps
+let touchStartTime = 0;
+let touchStartPos = null;
+canvas.addEventListener('touchstart', (ev)=>{
+  touchStartTime = Date.now();
+  if(ev.touches.length === 1) touchStartPos = {x:ev.touches[0].clientX, y:ev.touches[0].clientY};
+  onTouchStart(ev);
+});
+canvas.addEventListener('touchmove', onTouchMove);
+canvas.addEventListener('touchend', (ev)=>{
+  onTouchEnd(ev);
+  const dt = Date.now() - touchStartTime;
+  const fingers = ev.touches.length + ev.changedTouches.length; // rough
+  // detect quick tap
+  if(dt < 300 && touchStartPos){
+    const t = ev.changedTouches[0];
+    const dx = Math.abs(t.clientX - touchStartPos.x);
+    const dy = Math.abs(t.clientY - touchStartPos.y);
+    if(dx<20 && dy<20){
+      handleTap(t.clientX, t.clientY, Math.max(1, fingers));
+    }
+  }
+});
+
+// movement controls
+const move = {x:0,z:0, yVel:0, onGround:true};
+document.getElementById('btnForward').addEventListener('touchstart', e=>{e.preventDefault(); move.z = -1;});
+document.getElementById('btnForward').addEventListener('touchend', e=>{e.preventDefault(); move.z = 0;});
+document.getElementById('btnBack').addEventListener('touchstart', e=>{e.preventDefault(); move.z = 1;});
+document.getElementById('btnBack').addEventListener('touchend', e=>{e.preventDefault(); move.z = 0;});
+document.getElementById('btnLeft').addEventListener('touchstart', e=>{e.preventDefault(); move.x = -1;});
+document.getElementById('btnLeft').addEventListener('touchend', e=>{e.preventDefault(); move.x = 0;});
+document.getElementById('btnRight').addEventListener('touchstart', e=>{e.preventDefault(); move.x = 1;});
+document.getElementById('btnRight').addEventListener('touchend', e=>{e.preventDefault(); move.x = 0;});
+document.getElementById('btnJump').addEventListener('touchstart', e=>{e.preventDefault(); if(move.onGround){ move.yVel = 0.29; move.onGround=false; }});
+
+// touchpad for quick material switching (tap toggles)
+const touchpad = document.getElementById('touchpad');
+touchpad.addEventListener('click', ()=>{
+  // cycle material
+  const keys = Object.keys(materials);
+  const idx = keys.indexOf(selectedMaterial);
+  selectedMaterial = keys[(idx+1)%keys.length];
+  touchpad.innerText = selectedMaterial;
+});
+touchpad.innerText = selectedMaterial;
+
+// resize handler
+window.addEventListener('resize', ()=>{
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+// simple player position
+const player = new THREE.Object3D();
+player.position.set(0,2,5);
+scene.add(player);
+
+function updateCamera(){
+  // apply rotation to camera relative to player
+  const dist = 0.0001; // camera locked to player
+  const x = Math.sin(rot.theta) * Math.cos(rot.phi);
+  const y = Math.sin(rot.phi);
+  const z = Math.cos(rot.theta) * Math.cos(rot.phi);
+  const dir = new THREE.Vector3(x,y,z);
+  camera.position.copy(player.position).addScaledVector(dir, 0.001); // camera inside player
+  // point camera forward
+  const look = new THREE.Vector3();
+  look.copy(player.position).add(new THREE.Vector3(Math.sin(rot.theta), Math.sin(rot.phi), Math.cos(rot.theta)));
+  camera.lookAt(look);
+}
+
+// simple collision check with blocks (very naive)
+function isCollidingAt(x,y,z){
+  const k = keyFrom(Math.round(x), Math.round(y), Math.round(z));
+  return blocks.has(k);
+}
+
+let lastTime = performance.now();
+function animate(now){
+  const dt = Math.min(0.05, (now - lastTime)/1000);
+  lastTime = now;
+
+  // movement: convert local movement to world
+  const speed = 4.5;
+  const forward = new THREE.Vector3(Math.sin(rot.theta),0,Math.cos(rot.theta)).normalize();
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0,1,0)).normalize();
+  const moveVec = new THREE.Vector3();
+  moveVec.addScaledVector(forward, move.z);
+  moveVec.addScaledVector(right, move.x);
+  if(moveVec.lengthSq()>0) moveVec.normalize().multiplyScalar(speed * dt);
+  player.position.add(moveVec);
+
+  // gravity
+  move.yVel -= 9.8 * dt * 0.8;
+  player.position.y += move.yVel;
+  // ground check
+  if(player.position.y <= 1.6){
+    player.position.y = 1.6; move.yVel = 0; move.onGround = true;
+  }
+
+  updateCamera();
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// basic enable of mouse for desktop testing
+let isMouseDown=false;
+window.addEventListener('mousedown', (e)=>{ isMouseDown=true; lastTouch={x:e.clientX,y:e.clientY};});
+window.addEventListener('mousemove', (e)=>{ if(isMouseDown){ const dx=e.clientX-lastTouch.x; const dy=e.clientY-lastTouch.y; lastTouch={x:e.clientX,y:e.clientY}; rot.theta -= dx*0.005; rot.phi -= dy*0.005; rot.phi = Math.max(-1.2, Math.min(1.2, rot.phi)); }});
+window.addEventListener('mouseup', ()=>{ isMouseDown=false; lastTouch=null; });
+window.addEventListener('click', (e)=>{
+  // desktop click: left click remove, shift+click place
+  const fingers = e.shiftKey ? 2 : 1;
+  handleTap(e.clientX, e.clientY, fingers);
+});
+</script>
+</body>
+</html>
